@@ -4,12 +4,15 @@
  */
 package app.morphe.extension.tiktok.settings.preference.categories;
 
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.preference.DialogPreference;
 import android.preference.EditTextPreference;
 import android.preference.Preference;
 import android.preference.PreferenceScreen;
+import android.widget.EditText;
 
 import app.morphe.extension.shared.settings.IntegerSetting;
 import app.morphe.extension.shared.settings.Setting;
@@ -292,9 +295,15 @@ public final class ScreenTimePreferenceCategory extends ConditionalPreferenceCat
         // The feed lock is a commitment like the budget: turning it off loosens it, so with Wait
         // a day to loosen on it turns off when the day starts over. Turning it on tightens, so a
         // locked day, which holds the budget still, doesn't refuse that.
-        Preference.OnPreferenceChangeListener feedLockChange = (preference, value) ->
-                (Boolean.TRUE.equals(value) || refuseWhileLocked.onPreferenceChange(preference, value))
-                        && keepOrSave.onPreferenceChange(preference, value);
+        Preference.OnPreferenceChangeListener feedLockChange = (preference, value) -> {
+            if (Boolean.TRUE.equals(value) && preference instanceof TogglePreference) {
+                askForDailyAllowance(context, (TogglePreference) preference);
+                // The dialog saves both values after it validates the duration.
+                return false;
+            }
+            return refuseWhileLocked.onPreferenceChange(preference, value)
+                    && keepOrSave.onPreferenceChange(preference, value);
+        };
         Preference feedLockRow = findPreference(Settings.FEED_LOCK.key);
         if (feedLockRow != null) feedLockRow.setOnPreferenceChangeListener(feedLockChange);
         // Its hours the same way: more hours tighten and apply at once, on a locked day too, and
@@ -349,6 +358,52 @@ public final class ScreenTimePreferenceCategory extends ConditionalPreferenceCat
         startOver[0] = new StartTodayOverPreference(context, redraw);
         addPreference(startOver[0]);
         OPEN_PAGES.add(new WeakReference<>(redraw));
+    }
+
+    /**
+     * Enabling the feed lock asks for the watched time available each day. The existing daily
+     * budget owns the counter and its reset hour, so there is one persisted clock for both the
+     * budget row and the lock rather than two counters that could disagree.
+     */
+    private static void askForDailyAllowance(Context context, TogglePreference row) {
+        EditText field = new EditText(context);
+        field.setSingleLine(true);
+        field.setHint("30m or 1h");
+        int saved = Settings.SESSION_BUDGET_MINUTES.savedValue();
+        if (saved > 0) {
+            field.setText(FeedLock.dailyAllowanceText(saved));
+            field.selectAll();
+        }
+
+        AlertDialog dialog = new AlertDialog.Builder(context)
+                .setTitle(L10n.t(context, "Daily time budget"))
+                .setMessage("How long should the feed stay open each day?")
+                .setView(field)
+                .setPositiveButton(android.R.string.ok, null)
+                .setNegativeButton(android.R.string.cancel, null)
+                .create();
+        dialog.setOnShowListener(ignored -> {
+            SettingsUi.styleStandardAlertDialog(dialog);
+            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(button -> {
+                int minutes = FeedLock.parseDailyAllowanceMinutes(field.getText().toString());
+                if (minutes < 0) {
+                    field.setError("Use 30m, 1h, or 1h 30m.");
+                    return;
+                }
+                // Save the allowance first. If the second write fails, the switch stays off and
+                // the ordinary daily budget simply has the new value; no accidental lock occurs.
+                if (!BudgetChanges.saveNow(Settings.SESSION_BUDGET_MINUTES, minutes)
+                        || !BudgetChanges.saveNow(Settings.FEED_LOCK, true)) {
+                    field.setError("The daily time could not be saved. Try again.");
+                    return;
+                }
+                row.setChecked(true);
+                SessionLockOverlay.sync();
+                dialog.dismiss();
+                redrawOpenPages();
+            });
+        });
+        dialog.show();
     }
 
     /** The redraw of every Screen time page built so far. A page that has gone lapses. Main thread only. */

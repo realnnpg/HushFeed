@@ -65,10 +65,12 @@ public class FeedLockTest {
         SettingsStatus.blockAuthorEnabled = true;
         reset();
         FeedLock.setClockForTests(now::get);
+        SessionBudget.setClockForTests(now::get);
     }
 
     @After public void tearDown() {
         reset();
+        SessionBudget.setClockForTests(null);
         seedHomeTab(null);
         PausedProcess.set(false);
         SettingsStatus.blockAuthorEnabled = false;
@@ -78,6 +80,7 @@ public class FeedLockTest {
         Settings.FEED_LOCK.resetToDefault();
         Settings.START_PAGE.resetToDefault();
         Settings.SESSION_BUDGET_VIDEOS.resetToDefault();
+        Settings.SESSION_BUDGET_MINUTES.resetToDefault();
         Settings.SESSION_BUDGET_LOCK_MINUTES.resetToDefault();
         Settings.SESSION_BUDGET_STATE.resetToDefault();
         FeedLock.resetForTests();
@@ -85,6 +88,35 @@ public class FeedLockTest {
         SessionBudget.resetForTests();
         SessionLockOverlay.resetForTests();
         SessionLockOverlay.sync();
+    }
+
+    @Test public void dailyAllowanceAcceptsMinutesHoursAndBoth() {
+        assertEquals(30, FeedLock.parseDailyAllowanceMinutes("30m"));
+        assertEquals(60, FeedLock.parseDailyAllowanceMinutes("1h"));
+        assertEquals(90, FeedLock.parseDailyAllowanceMinutes("1h 30m"));
+        assertEquals(90, FeedLock.parseDailyAllowanceMinutes("90"));
+        assertEquals(-1, FeedLock.parseDailyAllowanceMinutes(""));
+        assertEquals(-1, FeedLock.parseDailyAllowanceMinutes("1h 90m"));
+        assertEquals(-1, FeedLock.parseDailyAllowanceMinutes("forever"));
+    }
+
+    @Test public void dailyAllowanceLocksOnlyAfterWatchingAndReturnsTheNextDay() {
+        Settings.FEED_LOCK.save(true);
+        Settings.SESSION_BUDGET_MINUTES.save(1);
+
+        SessionBudget.noteWatching();
+        for (int second = 0; second < 59; second++) {
+            now.addAndGet(1_000L);
+            SessionBudget.noteWatching();
+        }
+        assertFalse("the feed locked before its daily minute was used", FeedLock.isOn());
+
+        now.addAndGet(1_000L);
+        SessionBudget.noteWatching();
+        assertTrue("the feed stayed open after its daily minute was used", FeedLock.isOn());
+
+        now.set(SessionBudget.dayEndAfter(now.get()));
+        assertFalse("the daily allowance did not return on the next day", FeedLock.isOn());
     }
 
     @Test public void offByDefaultItCoversNothingAndSwipesFreely() {

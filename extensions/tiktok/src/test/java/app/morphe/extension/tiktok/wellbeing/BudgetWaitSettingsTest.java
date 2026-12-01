@@ -16,6 +16,7 @@ import android.preference.DialogPreference;
 import android.preference.EditTextPreference;
 import android.preference.Preference;
 import android.preference.PreferenceScreen;
+import android.widget.EditText;
 
 import app.morphe.extension.shared.Utils;
 import app.morphe.extension.shared.settings.Setting;
@@ -44,6 +45,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.shadows.ShadowToast;
 
 /**
@@ -309,7 +311,7 @@ public class BudgetWaitSettingsTest {
         assertTrue(ShadowToast.getTextOfLatestToast() == null
                 || !ShadowToast.getTextOfLatestToast().contains("budget"));
 
-        assertTrue(lock.getOnPreferenceChangeListener().onPreferenceChange(lock, true));
+        enableFeedLock(lock, "30m");
         assertNull("the wait outlived turning it back on", BudgetChanges.waiting(Settings.FEED_LOCK));
 
         // Applied as the day starts over, like every other waiting change.
@@ -371,9 +373,7 @@ public class BudgetWaitSettingsTest {
         PreferenceScreen screen = screenTimeRows();
         Preference lock = screen.findPreference(Settings.FEED_LOCK.key);
 
-        assertTrue("a locked day refused tightening", lock.getOnPreferenceChangeListener()
-                .onPreferenceChange(lock, true));
-        Settings.FEED_LOCK.save(true);
+        enableFeedLock(lock, "30m");
         assertFalse("a locked day let the feed lock go",
                 lock.getOnPreferenceChangeListener().onPreferenceChange(lock, false));
         assertTrue(Settings.FEED_LOCK.get());
@@ -504,6 +504,25 @@ public class BudgetWaitSettingsTest {
         ((EditTextPreference) row).getEditText().setText(text);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
+        return dialog;
+    }
+
+    /** Enables the feed lock through its daily-allowance prompt. */
+    private static AlertDialog enableFeedLock(Preference row, String text) {
+        assertNotNull("the feed lock row is not on the page", row);
+        assertFalse("the feed lock skipped its daily-time prompt",
+                row.getOnPreferenceChangeListener().onPreferenceChange(row, true));
+        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull("the daily-time prompt did not open", dialog);
+        EditText field = (EditText) Shadows.shadowOf(dialog).getView();
+        assertNotNull("the daily-time prompt has no field", field);
+        field.setText(text);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse("the daily-time prompt stayed open after a valid value", dialog.isShowing());
+        assertTrue("the feed lock was not enabled", Settings.FEED_LOCK.savedValue());
+        assertEquals(FeedLock.parseDailyAllowanceMinutes(text),
+                (int) Settings.SESSION_BUDGET_MINUTES.savedValue());
         return dialog;
     }
 

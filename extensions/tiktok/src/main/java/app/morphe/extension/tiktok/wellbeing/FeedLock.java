@@ -20,6 +20,7 @@ import app.morphe.extension.tiktok.settings.SettingsStatus;
 
 import java.lang.ref.WeakReference;
 import java.util.Locale;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -91,21 +92,75 @@ public final class FeedLock {
     private static final Pattern SHORT_PATH = Pattern.compile("/(?:t/)?[A-Za-z0-9]{4,20}/?");
     /** The app's own scheme for a video: aweme://aweme/detail/{id}, also under snssdk{n}. */
     private static final Pattern DETAIL_PATH = Pattern.compile("/detail/[0-9]{1,20}/?");
+    /** A daily allowance typed as minutes, hours, or both. */
+    private static final Pattern DAILY_ALLOWANCE = Pattern.compile(
+            "^(?:(\\d+)\\s*(?:h|hr|hrs|hour|hours))?(?:\\s*(\\d+)\\s*(?:m|min|mins|minute|minutes))?$",
+            Pattern.CASE_INSENSITIVE);
 
     /**
-     * Whether the lock applies now: the switch is on, or the reader's weekly hours have started
-     * ({@link FeedSchedule}). Paused, both answer their unpatched values, off and empty. It also
-     * needs the hooks its row's page stands on: without them a switch left on by a restored
-     * backup or a repatch would cover the feed with nothing in the app to turn it off.
+     * Reads the value asked for when the feed lock is enabled. A bare number is minutes; the
+     * units may be written as {@code 30m}, {@code 1h}, or {@code 1h 30m}.
+     *
+     * @return the number of minutes, or -1 when the value is not a valid daily time budget
+     */
+    public static int parseDailyAllowanceMinutes(String text) {
+        if (text == null) return -1;
+        String value = text.trim().toLowerCase(Locale.ROOT);
+        if (value.isEmpty()) return -1;
+        try {
+            long total;
+            if (value.matches("\\d+")) {
+                total = Long.parseLong(value);
+            } else {
+                Matcher match = DAILY_ALLOWANCE.matcher(value);
+                if (!match.matches() || (match.group(1) == null && match.group(2) == null)) return -1;
+                long hours = match.group(1) == null ? 0 : Long.parseLong(match.group(1));
+                long minutes = match.group(2) == null ? 0 : Long.parseLong(match.group(2));
+                // "90m" is useful; "1h 90m" is almost certainly a typing mistake.
+                if (hours > 0 && minutes >= 60) return -1;
+                total = hours * 60L + minutes;
+            }
+            return total >= Settings.SESSION_BUDGET_MINUTES.minimum()
+                    && total <= Settings.SESSION_BUDGET_MINUTES.maximum()
+                    && total > 0 ? (int) total : -1;
+        } catch (NumberFormatException tooLarge) {
+            return -1;
+        }
+    }
+
+    /** Compact text for putting a saved allowance back into the enable dialog. */
+    public static String dailyAllowanceText(int minutes) {
+        if (minutes <= 0) return "";
+        int hours = minutes / 60;
+        int rest = minutes % 60;
+        if (hours == 0) return rest + "m";
+        return rest == 0 ? hours + "h" : hours + "h " + rest + "m";
+    }
+
+    /**
+     * Whether the lock applies now: its daily watched-time allowance has run out, or the reader's
+     * weekly hours have started ({@link FeedSchedule}). A switch restored from an older build has
+     * no allowance, so it retains the old immediate-lock behaviour. Paused, the settings answer
+     * their unpatched values, off and empty. It also needs the hooks its row's page stands on:
+     * without them a switch left on by a restored backup or a repatch would cover the feed with
+     * nothing in the app to turn it off.
      */
     public static boolean isOn() {
         return SettingsStatus.blockAuthorEnabled
-                && (Settings.FEED_LOCK.get() || FeedSchedule.coversNow());
+                && (manualLockApplies() || FeedSchedule.coversNow());
+    }
+
+    private static boolean manualLockApplies() {
+        if (!Settings.FEED_LOCK.get()) return false;
+        // Zero is the legacy immediate lock. With a time budget, zero remaining means today's
+        // allowance is spent; SessionBudget rolls that count over at the configured reset hour.
+        return Settings.SESSION_BUDGET_MINUTES.get() <= 0
+                || SessionBudget.budgetRemainingMs() == 0;
     }
 
     /** Whether the lock applies now only because its weekly hours have started. */
     static boolean onByHoursOnly() {
-        return SettingsStatus.blockAuthorEnabled && !Settings.FEED_LOCK.get() && FeedSchedule.coversNow();
+        return SettingsStatus.blockAuthorEnabled && !manualLockApplies() && FeedSchedule.coversNow();
     }
 
     /** Whether the lock wants the feed covered right now: on, and no link video to let through. */
