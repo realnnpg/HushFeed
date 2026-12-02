@@ -14,12 +14,15 @@ import android.view.ViewGroup;
 
 import app.morphe.extension.shared.Logger;
 import app.morphe.extension.shared.Utils;
+import app.morphe.extension.shared.settings.Setting;
 import app.morphe.extension.tiktok.blockauthor.FeedVisibility;
 import app.morphe.extension.tiktok.settings.Settings;
 import app.morphe.extension.tiktok.settings.SettingsStatus;
 
 import java.lang.ref.WeakReference;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -55,6 +58,8 @@ public final class FeedLock {
     static final long LINK_WINDOW_MS = 20_000L;
     /** How long TikTok is away before a return gives a shared video's feed its swipe back. */
     public static final long AWAY_ENDS_ALONE_MS = 10 * 60_000L;
+    /** Turning the lock off is deliberately reversible for one full day. */
+    public static final long DISABLE_DELAY_MS = 24 * 60 * 60_000L;
 
     /** Set on a link entry and cleared when its video binds or the window passes. */
     private static volatile boolean linkPending;
@@ -146,8 +151,96 @@ public final class FeedLock {
      * nothing in the app to turn it off.
      */
     public static boolean isOn() {
+        applyScheduledDisable(SessionBudget.now());
         return SettingsStatus.blockAuthorEnabled
                 && (manualLockApplies() || FeedSchedule.coversNow());
+    }
+
+    /**
+     * Starts the 24-hour wait before the manual feed lock turns off. The switch itself remains
+     * on until the deadline, so closing TikTok or restarting the phone cannot skip the wait.
+     *
+     * @return the persisted deadline, or zero when it could not be saved
+     */
+    public static long scheduleDisable(long now) {
+        if (!Settings.FEED_LOCK.savedValue() || now > Long.MAX_VALUE - DISABLE_DELAY_MS) return 0;
+        long at = now + DISABLE_DELAY_MS;
+        synchronized (Setting.class) {
+            try {
+                return Settings.FEED_LOCK_DISABLE_AT.save(at) ? at : 0;
+            } catch (RuntimeException failure) {
+                Logger.printException(() -> "The feed lock's shutdown could not be scheduled", failure);
+                return 0;
+            }
+        }
+    }
+
+    /** The future shutdown deadline, applying it first when its 24 hours have passed. */
+    public static long scheduledDisableAt() {
+        long now = SessionBudget.now();
+        applyScheduledDisable(now);
+        long at = Settings.FEED_LOCK_DISABLE_AT.savedValue();
+        return at > 0 ? at : 0;
+    }
+
+    /** Cancels a shutdown only while its 24-hour grace period is still open. */
+    public static boolean cancelScheduledDisable() {
+        long now = SessionBudget.now();
+        applyScheduledDisable(now);
+        synchronized (Setting.class) {
+            long at = Settings.FEED_LOCK_DISABLE_AT.savedValue();
+            if (at <= 0 || now >= at || !Settings.FEED_LOCK.savedValue()) return false;
+            try {
+                return Settings.FEED_LOCK_DISABLE_AT.save(0L);
+            } catch (RuntimeException failure) {
+                Logger.printException(() -> "The feed lock's shutdown could not be cancelled", failure);
+                return false;
+            }
+        }
+    }
+
+    /** A fresh enablement must never inherit an older pending shutdown. */
+    public static boolean clearScheduledDisable() {
+        synchronized (Setting.class) {
+            try {
+                return Settings.FEED_LOCK_DISABLE_AT.save(0L);
+            } catch (RuntimeException failure) {
+                Logger.printException(() -> "The feed lock's old shutdown could not be cleared", failure);
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Commits a due shutdown and clears its deadline in the same preference transaction. A
+     * failed write leaves both values intact so the next runtime check can try again.
+     */
+    static boolean applyScheduledDisable(long now) {
+        long at = Settings.FEED_LOCK_DISABLE_AT.savedValue();
+        if (at <= 0) return false;
+        synchronized (Setting.class) {
+            at = Settings.FEED_LOCK_DISABLE_AT.savedValue();
+            if (at <= 0) return false;
+            if (!Settings.FEED_LOCK.savedValue()) {
+                try {
+                    Settings.FEED_LOCK_DISABLE_AT.save(0L);
+                } catch (RuntimeException failure) {
+                    Logger.printException(() -> "The feed lock's stale shutdown could not be cleared", failure);
+                }
+                return false;
+            }
+            if (now < at) return false;
+            Map<Setting<?>, Object> updates = new LinkedHashMap<>();
+            updates.put(Settings.FEED_LOCK, false);
+            updates.put(Settings.FEED_LOCK_DISABLE_AT, 0L);
+            try {
+                Setting.saveAll(updates);
+                return true;
+            } catch (Exception failure) {
+                Logger.printException(() -> "The feed lock could not turn off after its wait", failure);
+                return false;
+            }
+        }
     }
 
     private static boolean manualLockApplies() {

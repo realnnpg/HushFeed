@@ -78,6 +78,7 @@ public class FeedLockTest {
 
     private static void reset() {
         Settings.FEED_LOCK.resetToDefault();
+        Settings.FEED_LOCK_DISABLE_AT.resetToDefault();
         Settings.START_PAGE.resetToDefault();
         Settings.SESSION_BUDGET_VIDEOS.resetToDefault();
         Settings.SESSION_BUDGET_MINUTES.resetToDefault();
@@ -117,6 +118,54 @@ public class FeedLockTest {
 
         now.set(SessionBudget.dayEndAfter(now.get()));
         assertFalse("the daily allowance did not return on the next day", FeedLock.isOn());
+    }
+
+    @Test public void turningOffWaitsAFullDayAndThenPersists() {
+        Settings.FEED_LOCK.save(true);
+        long at = FeedLock.scheduleDisable(now.get());
+
+        assertEquals(now.get() + FeedLock.DISABLE_DELAY_MS, at);
+        assertTrue("scheduling the shutdown turned the lock off", Settings.FEED_LOCK.savedValue());
+        now.set(at - 1);
+        assertTrue("the lock turned off before all 24 hours passed", FeedLock.isOn());
+
+        now.set(at);
+        assertFalse("the lock stayed enabled after the 24-hour deadline", FeedLock.isOn());
+        assertFalse(Settings.FEED_LOCK.savedValue());
+        assertEquals(0L, (long) Settings.FEED_LOCK_DISABLE_AT.savedValue());
+    }
+
+    @Test public void aPendingShutdownCanBeCancelledBeforeItsDeadline() {
+        Settings.FEED_LOCK.save(true);
+        long at = FeedLock.scheduleDisable(now.get());
+        now.set(at - 1);
+
+        assertTrue(FeedLock.cancelScheduledDisable());
+        assertEquals(0L, FeedLock.scheduledDisableAt());
+        now.set(at);
+        assertTrue("a cancelled shutdown still turned the lock off", FeedLock.isOn());
+    }
+
+    @Test public void failedShutdownWritesKeepTheirOriginalStateForRetry() throws Exception {
+        Settings.FEED_LOCK.save(true);
+        try (var failure = new app.morphe.extension.tiktok.PreferenceCommitFailure(
+                keys -> keys.contains(Settings.FEED_LOCK_DISABLE_AT.key), false)) {
+            assertEquals("an unsaved shutdown claimed a deadline", 0L,
+                    FeedLock.scheduleDisable(now.get()));
+            assertEquals(0L, (long) Settings.FEED_LOCK_DISABLE_AT.savedValue());
+        }
+
+        long at = FeedLock.scheduleDisable(now.get());
+        now.set(at);
+        try (var failure = new app.morphe.extension.tiktok.PreferenceCommitFailure(
+                keys -> keys.contains(Settings.FEED_LOCK.key), false)) {
+            assertFalse("a failed due write appeared to turn the lock off",
+                    FeedLock.applyScheduledDisable(now.get()));
+            assertTrue(Settings.FEED_LOCK.savedValue());
+            assertEquals("the failed due write discarded its retry deadline", at,
+                    (long) Settings.FEED_LOCK_DISABLE_AT.savedValue());
+        }
+        assertFalse("the due shutdown did not succeed on retry", FeedLock.isOn());
     }
 
     @Test public void offByDefaultItCoversNothingAndSwipesFreely() {

@@ -69,6 +69,7 @@ public final class ScreenTimePreferenceCategory extends ConditionalPreferenceCat
         // Changes that waited for today land before the rows read their values, so the page
         // never shows yesterday's budget with today's change still listed as waiting.
         BudgetChanges.applyDue(SessionBudget.now());
+        FeedLock.scheduledDisableAt();
         addPreference(new SectionHeadingPreference(context, "Focus"));
         addPreference(new TogglePreference(context, "Lock the feed",
                 "For You, Following and the other feed tabs stay behind a calm panel and won't "
@@ -292,17 +293,38 @@ public final class ScreenTimePreferenceCategory extends ConditionalPreferenceCat
         Preference.OnPreferenceChangeListener waitToLoosen = (preference, value) ->
                 refuseWhileLocked.onPreferenceChange(preference, value)
                         && keepOrSave.onPreferenceChange(preference, value);
-        // The feed lock is a commitment like the budget: turning it off loosens it, so with Wait
-        // a day to loosen on it turns off when the day starts over. Turning it on tightens, so a
-        // locked day, which holds the budget still, doesn't refuse that.
+        // Turning the feed lock off always starts its own exact 24-hour wait. The saved switch
+        // stays on in that time; a second off attempt cancels the request. This is separate from
+        // Wait a day to loosen, whose reset-hour deadline can be much shorter than 24 hours.
         Preference.OnPreferenceChangeListener feedLockChange = (preference, value) -> {
             if (Boolean.TRUE.equals(value) && preference instanceof TogglePreference) {
                 askForDailyAllowance(context, (TogglePreference) preference);
                 // The dialog saves both values after it validates the duration.
                 return false;
             }
-            return refuseWhileLocked.onPreferenceChange(preference, value)
-                    && keepOrSave.onPreferenceChange(preference, value);
+            long pending = FeedLock.scheduledDisableAt();
+            if (!Settings.FEED_LOCK.savedValue()) {
+                redrawOpenPages();
+                return false;
+            }
+            if (pending > SessionBudget.now()) {
+                if (!FeedLock.cancelScheduledDisable()) {
+                    showSaveFailure(preference);
+                    return false;
+                }
+                showWhatWaits(preference);
+                SettingsActionBanner.showNotice(context, "The feed lock will stay on.");
+                return false;
+            }
+            long at = FeedLock.scheduleDisable(SessionBudget.now());
+            if (at == 0) {
+                showSaveFailure(preference);
+                return false;
+            }
+            showWhatWaits(preference);
+            SettingsActionBanner.showNotice(context,
+                    "The feed lock will turn off in 24 hours. Tap the switch again to cancel.");
+            return false;
         };
         Preference feedLockRow = findPreference(Settings.FEED_LOCK.key);
         if (feedLockRow != null) feedLockRow.setOnPreferenceChangeListener(feedLockChange);
@@ -390,9 +412,10 @@ public final class ScreenTimePreferenceCategory extends ConditionalPreferenceCat
                     field.setError("Use 30m, 1h, or 1h 30m.");
                     return;
                 }
-                // Save the allowance first. If the second write fails, the switch stays off and
-                // the ordinary daily budget simply has the new value; no accidental lock occurs.
-                if (!BudgetChanges.saveNow(Settings.SESSION_BUDGET_MINUTES, minutes)
+                // Clear any old deadline first. Save the allowance before the switch, so a later
+                // failure can only leave an ordinary daily budget behind, never an accidental lock.
+                if (!FeedLock.clearScheduledDisable()
+                        || !BudgetChanges.saveNow(Settings.SESSION_BUDGET_MINUTES, minutes)
                         || !BudgetChanges.saveNow(Settings.FEED_LOCK, true)) {
                     field.setError("The daily time could not be saved. Try again.");
                     return;
@@ -420,6 +443,7 @@ public final class ScreenTimePreferenceCategory extends ConditionalPreferenceCat
     public static void redrawOpenPages() {
         if (OPEN_PAGES.isEmpty()) return;
         BudgetChanges.applyDue(SessionBudget.now());
+        FeedLock.scheduledDisableAt();
         for (Iterator<WeakReference<Runnable>> pages = OPEN_PAGES.iterator(); pages.hasNext(); ) {
             Runnable redraw = pages.next().get();
             if (redraw == null) pages.remove();
@@ -534,6 +558,14 @@ public final class ScreenTimePreferenceCategory extends ConditionalPreferenceCat
         }
         if (!(row instanceof TogglePreference)) return;
         Setting<?> setting = Setting.getSettingFromPath(row.getKey());
+        if (setting == Settings.FEED_LOCK) {
+            long at = FeedLock.scheduledDisableAt();
+            ((TogglePreference) row).showExtraLine(at > 0
+                    ? L10n.f(row.getContext(), "Turns off at %1$s",
+                            SessionLockOverlay.timeLabel(at)) + "\nTap again to cancel."
+                    : null);
+            return;
+        }
         long at = BudgetChanges.appliesAt();
         boolean waits = setting != null && BudgetChanges.waiting(setting) != null && at > 0;
         ((TogglePreference) row).showExtraLine(waits

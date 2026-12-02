@@ -125,6 +125,7 @@
       "session_budget_ramp",
       "session_budget_finish_video",
       "feed_lock",
+      "feed_lock_disable_at",
       "feed_lock_hours",
       "shared_video_alone",
       "session_budget_cue",
@@ -2246,6 +2247,12 @@
       "key": "feed_lock",
       "type": "boolean",
       "default": false
+    },
+    "feed_lock_disable_at": {
+      "field": "FEED_LOCK_DISABLE_AT",
+      "key": "feed_lock_disable_at",
+      "type": "long",
+      "default": 0
     },
     "feed_lock_hours": {
       "field": "FEED_LOCK_HOURS",

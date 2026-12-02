@@ -1340,6 +1340,12 @@ public class Settings extends BaseSettings {
      */
     public static final BooleanSetting FEED_LOCK = new BooleanSetting("feed_lock", FALSE);
     /**
+     * The wall-clock time at which a requested feed-lock shutdown becomes final. Kept out of
+     * backups: it is a local pending action, not part of the reader's chosen configuration.
+     */
+    public static final LongSetting FEED_LOCK_DISABLE_AT = new LongSetting(
+            "feed_lock_disable_at", 0L, false, false);
+    /**
      * Weekly hours the feed lock applies by itself, on the phone's clock, as typed: "Mon-Fri
      * 21:00-07:00; Sat Sun 13:00-15:00". Empty by default, which locks nothing, and empty while
      * paused like the rest. See FeedSchedule.

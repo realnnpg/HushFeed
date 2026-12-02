@@ -74,6 +74,8 @@ public class BudgetWaitSettingsTest {
             }
         }
         for (Setting<?> setting : BudgetChanges.heldByALockedDay()) setting.resetToDefault();
+        Settings.FEED_LOCK.resetToDefault();
+        Settings.FEED_LOCK_DISABLE_AT.resetToDefault();
         Settings.SESSION_BUDGET_PENDING.resetToDefault();
         Settings.SESSION_BUDGET_STATE.resetToDefault();
         now.set(at(2026, Calendar.SEPTEMBER, 7, 21, 0));
@@ -91,6 +93,8 @@ public class BudgetWaitSettingsTest {
         }
         statuses.clear();
         for (Setting<?> setting : BudgetChanges.heldByALockedDay()) setting.resetToDefault();
+        Settings.FEED_LOCK.resetToDefault();
+        Settings.FEED_LOCK_DISABLE_AT.resetToDefault();
         Settings.SESSION_BUDGET_PENDING.resetToDefault();
         SessionBudget.setClockForTests(null);
         SessionBudget.awaitWritesForTests();
@@ -295,7 +299,7 @@ public class BudgetWaitSettingsTest {
                 lock.getSummary().toString().contains("Turns off at " + applies));
     }
 
-    @Test public void turningTheFeedLockOffWaitsAndOnAgainTakesItBack() {
+    @Test public void turningTheFeedLockOffWaitsTwentyFourHoursAndAnotherTapCancels() {
         Settings.FEED_LOCK.save(true);
         PreferenceScreen screen = screenTimeRows();
         Preference lock = screen.findPreference(Settings.FEED_LOCK.key);
@@ -304,21 +308,28 @@ public class BudgetWaitSettingsTest {
         assertFalse("the feed lock was let go off",
                 lock.getOnPreferenceChangeListener().onPreferenceChange(lock, false));
         assertTrue("the feed lock went off at once", Settings.FEED_LOCK.get());
-        assertEquals(false, BudgetChanges.waiting(Settings.FEED_LOCK));
-        String applies = SessionLockOverlay.timeLabel(at(2026, Calendar.SEPTEMBER, 8, 4, 0));
+        long deadline = now.get() + FeedLock.DISABLE_DELAY_MS;
+        assertEquals(deadline, FeedLock.scheduledDisableAt());
+        String applies = SessionLockOverlay.timeLabel(deadline);
         assertTrue("the row does not say when it goes off: " + lock.getSummary(),
                 lock.getSummary().toString().contains("Turns off at " + applies));
-        assertTrue(ShadowToast.getTextOfLatestToast() == null
-                || !ShadowToast.getTextOfLatestToast().contains("budget"));
+        assertTrue("the row does not explain how to cancel: " + lock.getSummary(),
+                lock.getSummary().toString().contains("Tap again to cancel"));
 
-        enableFeedLock(lock, "30m");
-        assertNull("the wait outlived turning it back on", BudgetChanges.waiting(Settings.FEED_LOCK));
+        now.set(deadline - 1);
+        assertFalse("the cancellation changed the switch itself",
+                lock.getOnPreferenceChangeListener().onPreferenceChange(lock, false));
+        assertEquals("the cancellation left a shutdown behind", 0L, FeedLock.scheduledDisableAt());
+        assertTrue(Settings.FEED_LOCK.savedValue());
+        assertFalse("the row still says it turns off: " + lock.getSummary(),
+                lock.getSummary().toString().contains("Turns off at"));
 
-        // Applied as the day starts over, like every other waiting change.
+        // A new request gets a fresh full day, and the runtime applies it at the exact deadline.
         lock.getOnPreferenceChangeListener().onPreferenceChange(lock, false);
-        now.set(at(2026, Calendar.SEPTEMBER, 8, 4, 1));
-        BudgetChanges.applyDue(now.get());
-        assertFalse("the feed lock stayed on past the day", Settings.FEED_LOCK.savedValue());
+        long secondDeadline = now.get() + FeedLock.DISABLE_DELAY_MS;
+        now.set(secondDeadline);
+        assertFalse("the feed lock stayed on past 24 hours", FeedLock.isOn());
+        assertFalse(Settings.FEED_LOCK.savedValue());
     }
 
     @Test public void feedLockHoursThatDropAMinuteWaitAndMoreHoursApplyAtOnce() {
@@ -363,7 +374,7 @@ public class BudgetWaitSettingsTest {
         assertNull("a refused change was kept", BudgetChanges.waiting(Settings.FEED_LOCK_HOURS));
     }
 
-    @Test public void aLockedDayRefusesTurningTheFeedLockOffButNotOn() {
+    @Test public void aLockedDayStillUsesTheFeedLocksOwnTwentyFourHourWait() {
         Settings.SESSION_BUDGET_MINUTES.save(1);
         Settings.SESSION_BUDGET_LOCK.save(true);
         Settings.SESSION_BUDGET_VIDEOS.save(1);
@@ -374,10 +385,10 @@ public class BudgetWaitSettingsTest {
         Preference lock = screen.findPreference(Settings.FEED_LOCK.key);
 
         enableFeedLock(lock, "30m");
-        assertFalse("a locked day let the feed lock go",
+        assertFalse("the feed lock went off without its wait",
                 lock.getOnPreferenceChangeListener().onPreferenceChange(lock, false));
         assertTrue(Settings.FEED_LOCK.get());
-        assertNull("a refused change was kept", BudgetChanges.waiting(Settings.FEED_LOCK));
+        assertEquals(now.get() + FeedLock.DISABLE_DELAY_MS, FeedLock.scheduledDisableAt());
     }
 
     @Test public void turningTheSwitchItselfOffWaitsAndOnAgainTakesItBack() {
